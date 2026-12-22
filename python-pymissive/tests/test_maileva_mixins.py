@@ -6,9 +6,16 @@ from unittest.mock import Mock, PropertyMock, call, patch
 
 import pytest
 import requests
-
+from providerkit.kit.auth import clear_auth_cache, store_auth
 from pymissive.providers.maileva import MailevaProvider
 from pymissive.utils import HTTP_DOCUMENT_TIMEOUT, HTTP_TIMEOUT
+
+
+@pytest.fixture(autouse=True)
+def clear_maileva_auth_cache():
+    clear_auth_cache()
+    yield
+    clear_auth_cache()
 
 
 def _provider(**values):
@@ -65,14 +72,14 @@ def test_access_token_is_cached_and_refreshed():
     provider = _provider(USERNAME="user", PASSWORD="pass", CLIENTID="client", SECRET="secret")
     token_response = _response({"access_token": "token-1", "expires_in": 120})
 
-    with (
-        patch("pymissive.providers.maileva.api.requests.post", return_value=token_response) as post,
-        patch("pymissive.providers.maileva.api.time.monotonic", side_effect=[10, 20, 80, 80]),
-    ):
+    with patch("pymissive.providers.maileva.api.requests.post", return_value=token_response) as post:
         assert provider.access_token == "token-1"
         assert provider.access_token == "token-1"
+        store_auth(provider._auth_cache_key(), {"access_token": "token-1"}, -1)
         token_response.json.return_value = {"access_token": "token-2"}
         assert provider.access_token == "token-2"
+        other = _provider(USERNAME="user", PASSWORD="pass", CLIENTID="client", SECRET="secret")
+        assert other.access_token == "token-2"
 
     assert post.call_count == 2
     assert post.call_args.kwargs["timeout"] == HTTP_TIMEOUT

@@ -34,7 +34,7 @@ keywords = ["django", "missive"]
 requires-python = ">=3.11"
 dependencies = [
     "Django>=5.0",
-    "django-providerkit>=1.1.1",
+    "django-providerkit>=1.1.4",
     "django-boosted>=1.1.0",
     "django-virtualqueryset>=1.0.0",
     "django-geoaddress>=1.0.3",

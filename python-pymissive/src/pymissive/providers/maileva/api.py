@@ -1,19 +1,20 @@
 import logging
-import time
 from typing import Any, cast
 
 import requests
+from providerkit.kit.auth import drop_auth, remember_auth
 
 from pymissive.utils import HTTP_TIMEOUT, _truthy
+
 from .helpers import (
     _ADDRESS_OFFSET,
+    _TOKEN_REFRESH_SKEW,
     _address_from_maileva_lines,
     _compact_http_error_detail,
     _maileva_address_line_6,
     _postal_api,
     _provider_custom_id,
     _require_maileva_line_1_or_2,
-    _TOKEN_REFRESH_SKEW,
 )
 from .types import MailevaMixinTypingBase
 
@@ -62,11 +63,15 @@ class MailevaApiMixin(MailevaMixinTypingBase):
             key = "BASE_URL_SANDBOX" if self.is_mode_sandbox() else "BASE_URL"
         return str(self._get_config_or_env(key)).rstrip("/")
 
-    def _invalidate_access_token(self) -> None:
-        self._access_token = None
-        self._access_token_expires_at = 0.0
+    def _auth_cache_key(self) -> str:
+        username = self._get_config_or_env("USERNAME") or ""
+        client_id = self._get_config_or_env("CLIENTID") or ""
+        return f"maileva|{username}|{client_id}|{self.get_endpoint('auth', prefix='connexion')}"
 
-    def _fetch_access_token(self) -> str:
+    def _invalidate_access_token(self) -> None:
+        drop_auth(self._auth_cache_key())
+
+    def _load_access_token(self) -> tuple[dict[str, Any], float]:
         url = self.get_endpoint("auth", prefix="connexion")
         data = {
             "grant_type": "password",
@@ -83,19 +88,13 @@ class MailevaApiMixin(MailevaMixinTypingBase):
         )
         response.raise_for_status()
         payload = response.json()
-        token = payload["access_token"]
         expires_in = int(payload.get("expires_in") or 300)
-        self._access_token = token
-        self._access_token_expires_at = time.monotonic() + max(expires_in - _TOKEN_REFRESH_SKEW, 1)
-        return token
+        return payload, max(expires_in - _TOKEN_REFRESH_SKEW, 1)
 
     @property
     def access_token(self) -> str:
-        token = getattr(self, "_access_token", None)
-        expires_at = getattr(self, "_access_token_expires_at", 0.0)
-        if token and time.monotonic() < expires_at:
-            return token
-        return self._fetch_access_token()
+        state = remember_auth(self._auth_cache_key(), self._load_access_token)
+        return str(state["access_token"])
 
     def _get_headers(self) -> dict[str, str]:
         return {
