@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from unittest.mock import Mock, patch
 
+import pytest
+from providerkit.kit.auth import clear_auth_cache, store_auth
 from pymissive.providers.maileva import MailevaProvider
+
+
+@pytest.fixture(autouse=True)
+def clear_maileva_auth_cache():
+    clear_auth_cache()
+    yield
+    clear_auth_cache()
 
 
 class _Provider(MailevaProvider):
@@ -48,7 +57,7 @@ def test_access_token_is_fetched_again_after_expiry():
         side_effect=[_token_response("tok-1"), _token_response("tok-2")],
     ) as post:
         assert provider.access_token == "tok-1"
-        provider._access_token_expires_at = 0
+        store_auth(provider._auth_cache_key(), {"access_token": "tok-1"}, -1)
         assert provider.access_token == "tok-2"
     assert post.call_count == 2
 

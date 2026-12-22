@@ -119,7 +119,30 @@ class Audit:
             "-ll",
             "-ii",
         )
-        self.module(f"{label}: dependency audit", package, "pip_audit", ".")
+        if package.name == "django-pymissive":
+            # Same constraint as CI: audit the installed environment after the
+            # local pymissive is present, instead of resolving it from PyPI.
+            self.run(
+                f"{label}: install local pymissive",
+                package,
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "../python-pymissive",
+            )
+            self.run(
+                f"{label}: install package",
+                package,
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                ".",
+            )
+            self.module(f"{label}: dependency audit", package, "pip_audit")
+        else:
+            self.module(f"{label}: dependency audit", package, "pip_audit", ".")
         self.module(
             f"{label}: dead code",
             package,

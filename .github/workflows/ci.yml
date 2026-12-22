@@ -195,7 +195,17 @@ jobs:
           echo "Bandit requires review for ${{ matrix.package }}." >> "$GITHUB_STEP_SUMMARY"
       - name: Audit runtime dependencies
         working-directory: ${{ matrix.package }}
-        run: python -m pip_audit . --progress-spinner off
+        run: |
+          if [ "${{ matrix.package }}" = "django-pymissive" ]; then
+            # pip-audit installs the project in a fresh environment, so the
+            # local pymissive must be present or an unreleased version is
+            # fetched from PyPI and the audit cannot start.
+            python -m pip install ../python-pymissive
+            python -m pip install .
+            python -m pip_audit --progress-spinner off
+          else
+            python -m pip_audit . --progress-spinner off
+          fi
 
   build:
     name: Build ${{ matrix.package_name }}

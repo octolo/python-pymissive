@@ -308,6 +308,8 @@ class CampaignTarget(models.Model):
         if not self.missive_id:
             return True
         missive = self.missive
+        if missive is None:
+            return True
         return not missive.status or missive.status in PENDING_STATUSES
 
     def get_browser_preview_path(self) -> str:
