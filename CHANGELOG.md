@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.12.0 — 2026-12-22
+
+### Compatibility
+
+- `django-pymissive` now requires `pymissive>=1.12.0,<2`.
+- No migration is required.
+- `pymissive` 1.12.0 has no behavior change.
+
+### Changes
+
+- `MissiveProviderModel.get_provider()` is the public accessor for the
+  concrete backend. `retrieve_events(...)` delegates to that backend.
+- `start_selection(..., object_ids=...)` limits materialization and claiming
+  to the named business objects. An empty list claims and builds nothing.
+
 ## 1.11.0 — 2026-11-18
 
 ### Compatibility

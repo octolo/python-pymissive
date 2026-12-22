@@ -107,6 +107,7 @@ def materialize_selection(
     scheduler=None,
     on_row=None,
     campaign_step=None,
+    object_ids=None,
 ) -> int:
     """Build a draft for every live selection row of *missive_types*. Sends nothing.
 
@@ -116,8 +117,13 @@ def materialize_selection(
     build of each row. *scheduler*, when given, owns the drafts so its send
     loop picks them up. *on_row* ``(row) -> bool`` is called before each
     row; returning false stops the build.
+
+    *object_ids* limits the build to those target primary keys (canonical
+    string ids). ``None`` keeps every live row of the channel. An empty
+    list builds nothing.
     """
     attached = 0
+    allowed = None if object_ids is None else {str(value) for value in object_ids}
     channels = [campaign_step.missive_type] if campaign_step is not None else _channels(missive_types)
     for channel in channels:
         for row in target_services.iter_targets(
@@ -126,6 +132,8 @@ def materialize_selection(
             active_only=True,
             campaign_step=campaign_step,
         ):
+            if allowed is not None and str(row.object_id) not in allowed:
+                continue
             if on_row is not None and on_row(row) is False:
                 return attached
             attached += _materialize_target(
@@ -279,7 +287,7 @@ def _materialize_row(campaign, target, channel, row, *, build=None, campaign_ste
     return missive
 
 
-def start_selection(campaign, missive_types, *, build: str | None = None):
+def start_selection(campaign, missive_types, *, build: str | None = None, object_ids=None):
     """Enqueue a run that sends from :class:`CampaignTarget`.
 
     *build* is a dotted path, because the worker imports it in another
@@ -289,12 +297,21 @@ def start_selection(campaign, missive_types, *, build: str | None = None):
     ``settings.PYMISSIVE_DEFAULT_BUILD_TARGET_PROCESSORS``. The
     processing flag is set here: ``start_campaign`` is the other place that
     does it, and calling it would claim draft missives that do not exist yet.
+
+    *object_ids* constrains both target materialization and draft claiming
+    to those business-object primary keys. ``None`` keeps the channel-wide
+    behaviour. An empty list claims and builds nothing. Ids are stored as
+    strings on the run (``additional_config['object_ids']``).
     """
     chosen = _channels(missive_types)
     if not chosen:
         raise ValidationError(_("At least one missive type is required."))
     if build is not None:
         _load_callable(build, "build")
+
+    config = {"missive_types": chosen}
+    if object_ids is not None:
+        config["object_ids"] = [str(value) for value in object_ids]
 
     with transaction.atomic():
         locked = MissiveCampaign.objects_plain.select_for_update().get(pk=campaign.pk)
@@ -312,7 +329,7 @@ def start_selection(campaign, missive_types, *, build: str | None = None):
         scheduled = locked.to_missivecampaignsend.create(
             scheduled_send_date=timezone.now(),
             external_task_backend=SELECTION_TASK,
-            additional_config={"missive_types": chosen},
+            additional_config=config,
             build_target_processors=[build] if build else [],
         )
         if selected_steps:
@@ -342,14 +359,16 @@ def run_selection(scheduled_id) -> None:
         return not scheduled.checkpoint()
 
     steps = list(scheduled.selected_campaign_steps())
+    object_ids = scheduled.scoped_object_ids()
     if steps:
-        _run_steps(scheduled, steps, on_row)
+        _run_steps(scheduled, steps, on_row, object_ids=object_ids)
     else:
         materialize_selection(
             scheduled.campaign,
             scheduled.selection_channels(),
             scheduler=scheduled,
             on_row=on_row,
+            object_ids=object_ids,
         )
         if not scheduled.cancelled_at:
             scheduled.process_missives()
@@ -357,7 +376,7 @@ def run_selection(scheduled_id) -> None:
         _release_unsent_targets(scheduled)
 
 
-def _run_steps(scheduled, steps, on_row) -> None:
+def _run_steps(scheduled, steps, on_row, *, object_ids=None) -> None:
     """Materialize and send each selected step in campaign order.
 
     A failed missive stays on its step. The next step still runs.
@@ -371,6 +390,7 @@ def _run_steps(scheduled, steps, on_row) -> None:
             scheduler=scheduled,
             on_row=on_row,
             campaign_step=step,
+            object_ids=object_ids,
         )
         if scheduled.cancelled_at:
             return

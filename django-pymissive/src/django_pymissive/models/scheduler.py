@@ -369,6 +369,18 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
             return list(dict.fromkeys(step.missive_type for step in self.selected_campaign_steps()))
         return list((self.additional_config or {}).get("missive_types") or [])
 
+    def scoped_object_ids(self):
+        """Target primary keys this run may claim and build, or ``None``.
+
+        ``None`` means the run is not limited to a subset of objects. A
+        stored empty list claims and builds nothing.
+        """
+        config = self.additional_config if isinstance(self.additional_config, dict) else {}
+        if "object_ids" not in config:
+            return None
+        raw = config.get("object_ids") or []
+        return [str(value) for value in raw if value is not None and str(value) != ""]
+
     def pending_targets_by_type(self) -> dict:
         """Targets of an open selection run with no missive yet, per channel.
 
@@ -389,6 +401,9 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
                 campaign_step__missive_type__in=self.selection_channels(),
             )
             targets = targets.filter(campaign_step_id__in=self.selected_campaign_step_ids())
+            scoped = self.scoped_object_ids()
+            if scoped is not None:
+                targets = targets.filter(object_id__in=scoped)
             rows = targets.values(missive_type=F("campaign_step__missive_type")).order_by().annotate(n=Count("id"))
             cache = {row["missive_type"]: row["n"] for row in rows}
             self.__dict__["_pending_targets_cache"] = cache
@@ -412,6 +427,7 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
             .values(
                 "campaign_id",
                 "campaign_step_id",
+                "object_id",
                 missive_type=F("campaign_step__missive_type"),
             )
             .order_by()
@@ -419,16 +435,21 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
         )
         by_campaign: dict = {}
         for row in rows:
-            key = (row["campaign_step_id"], row["missive_type"])
+            key = (row["campaign_step_id"], row["missive_type"], row["object_id"])
             by_campaign.setdefault(row["campaign_id"], {})[key] = row["n"]
         for run in open_runs:
             pending = by_campaign.get(run.campaign_id, {})
             step_ids = set(run.selected_campaign_step_ids()) if run._campaign_has_steps() else {None}
             channels = set(run.selection_channels())
+            scoped = run.scoped_object_ids()
+            allowed = None if scoped is None else set(scoped)
             totals: dict[str, int] = {}
-            for (step_id, channel), count in pending.items():
-                if step_id in step_ids and channel in channels:
-                    totals[channel] = totals.get(channel, 0) + count
+            for (step_id, channel, object_id), count in pending.items():
+                if step_id not in step_ids or channel not in channels:
+                    continue
+                if allowed is not None and str(object_id) not in allowed:
+                    continue
+                totals[channel] = totals.get(channel, 0) + count
             run.__dict__["_pending_targets_cache"] = totals
 
     def _count(self, name):
@@ -746,7 +767,9 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
             # send them. Re-claiming costs nothing and takes nothing from
             # anybody: the drafts of a run still open — this one's included —
             # are not claimable.
-            self._scope_to_selected_steps(self.campaign.claimable_send_queryset()).update(scheduler=self)
+            self._scope_to_object_ids(
+                self._scope_to_selected_steps(self.campaign.claimable_send_queryset())
+            ).update(scheduler=self)
 
         error = None
         try:
@@ -804,7 +827,7 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
         else:
             Missive.reclaim_stale_processing(campaign=self.campaign)
             qs = self.campaign.claimable_send_queryset()
-        qs = self._scope_to_selected_steps(qs)
+        qs = self._scope_to_object_ids(self._scope_to_selected_steps(qs))
         if campaign_step is None:
             qs = qs.filter(campaign_step__isnull=True).order_by("pk")
         elif campaign_step is not _ANY_STEP:
@@ -834,6 +857,26 @@ class MissiveScheduledCampaign(CommentTimestampedModel):
         if not self._campaign_has_steps():
             return queryset.filter(campaign_step__isnull=True)
         return queryset.filter(campaign_step_id__in=self.selected_campaign_step_ids())
+
+    def _scope_to_object_ids(self, queryset):
+        """Keep missives linked to this run's object ids.
+
+        No ``object_ids`` key leaves the queryset unchanged. A stored empty
+        list matches nothing, so a scoped run cannot fall back to every draft
+        of the step.
+        """
+        ids = self.scoped_object_ids()
+        if ids is None:
+            return queryset
+        if not ids:
+            return queryset.none()
+        from .related_object import MissiveRelatedObject
+
+        linked = MissiveRelatedObject.objects.filter(
+            object_id__in=ids,
+            missive_id__in=queryset.values("pk"),
+        ).values("missive_id")
+        return queryset.filter(pk__in=linked)
 
     @staticmethod
     def claim_missive(missive) -> bool:

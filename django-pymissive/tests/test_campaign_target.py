@@ -564,6 +564,62 @@ def test_start_selection_materializes_during_the_run(settings, django_capture_on
 
 
 @pytest.mark.django_db
+def test_start_selection_object_ids_limit_claims_and_builds(
+    settings, django_capture_on_commit_callbacks
+):
+    """A scoped run builds and claims only the named objects on the email step."""
+    from django_pymissive.managers.related_object import object_id_value
+
+    settings.PYMISSIVE_DRY_RUN = True
+    settings.PYMISSIVE_DEFAULT_PROVIDER = "fake"
+    campaign = _campaign()
+    step = _email_step(campaign)
+    ada = _contact("ada-scoped@example.com")
+    grace = _contact("grace-scoped@example.com", first="Grace")
+    select(campaign, "email", [ada, grace], campaign_step=step)
+    select(campaign, "letter", grace)
+    orphan = Missive.objects.create(
+        campaign_step=step,
+        missive_type=MissiveType.EMAIL,
+        status=MissiveStatus.DRAFT,
+        thread_type=MissiveThreadType.MISSIVE,
+    )
+    orphan.to_missiverelatedobject.create(content_object=grace)
+
+    with django_capture_on_commit_callbacks(execute=True):
+        start_selection(
+            campaign,
+            ["email"],
+            build=BUILD,
+            object_ids=[object_id_value(ada.pk)],
+        )
+
+    ada_id = object_id_value(ada.pk)
+    grace_id = object_id_value(grace.pk)
+    ada_target = CampaignTarget.objects.get(
+        campaign=campaign,
+        object_id=ada_id,
+        campaign_step=step,
+    )
+    assert ada_target.missive_id is not None
+    assert ada_target.missive.external_id.startswith("dry-run:")
+    grace_email = CampaignTarget.objects.get(
+        campaign=campaign,
+        object_id=grace_id,
+        campaign_step=step,
+    )
+    assert grace_email.missive_id is None
+    assert grace_email.is_active() is True
+    orphan.refresh_from_db()
+    assert orphan.scheduler_id is None
+    assert orphan.status == MissiveStatus.DRAFT
+    assert not Missive.objects.filter(
+        campaign_step__campaign=campaign,
+        missive_type=MissiveType.LETTER,
+    ).exists()
+
+
+@pytest.mark.django_db
 def test_start_selection_runs_with_a_task_backend_allowlist(settings, django_capture_on_commit_callbacks):
     settings.PYMISSIVE_DRY_RUN = True
     settings.PYMISSIVE_DEFAULT_PROVIDER = "fake"
