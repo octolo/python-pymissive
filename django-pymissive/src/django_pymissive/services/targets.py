@@ -253,20 +253,22 @@ def set_target_recipients(
     clear_other_roles: bool = False,
     campaign_step=None,
 ) -> int:
-    """Replace one role on many live targets in a single transaction.
+    """Replace one role on many editable targets in a single transaction.
 
-    *values_by_target* maps a :class:`CampaignTarget`, a saved business
-    object, or a ``(model, object_id)`` pair to the contacts that role must
-    hold. A bare object id is refused because two target models may share it.
-    Values are stored as given after :func:`stored_recipient_values`
-    deduplication.
+    Editable rows are live checkboxes and rows whose missive is still a
+    draft. *values_by_target* maps a :class:`CampaignTarget`, a saved
+    business object, or a ``(model, object_id)`` pair to the contacts that
+    role must hold. A bare object id is refused because two target models
+    may share it. Values are stored as given after
+    :func:`stored_recipient_values` deduplication.
     Other roles are left in place unless ``clear_other_roles`` is set. A
-    target that is not a live row of this campaign and type is skipped when
-    it was named by object; a :class:`CampaignTarget` from another campaign
-    or channel raises ``ValueError``.
+    target that is not an editable row of this campaign and type is skipped
+    when it was named by object; a :class:`CampaignTarget` from another
+    campaign or channel raises ``ValueError``.
 
-    Returns how many live targets were addressed. An empty mapping issues
-    no query.
+    Returns how many editable targets were addressed. An empty mapping
+    issues no query. This does not rewrite the draft missive: call
+    :func:`~django_pymissive.services.drafts.sync_draft_recipients` after.
     """
     from ..models.campaign_target import CampaignRecipientTarget, stored_recipient_values
     from ..processors.build_target import default_recipient_type
@@ -336,18 +338,24 @@ def _recipient_rows(campaign, channel: str, values_by_target, campaign_step):
         )
 
     rows: dict[int, CampaignTarget] = {}
-    qs = selection_qs(
-        campaign,
-        missive_type=channel,
-        active_only=True,
-        campaign_step=campaign_step,
-    ).select_for_update()
+    # Lock the target rows themselves. Filtering through the nullable missive
+    # join would make PostgreSQL reject FOR UPDATE on the outer side.
+    editable_ids = (
+        selection_qs(
+            campaign,
+            missive_type=channel,
+            campaign_step=campaign_step,
+        )
+        .filter(CampaignTarget.editable_recipients_q())
+        .values("pk")
+    )
+    qs = CampaignTarget.objects.filter(pk__in=editable_ids).select_for_update()
     if by_pk:
         for row in qs.filter(pk__in=by_pk):
             rows[row.pk] = row
         missing = set(by_pk) - set(rows)
         if missing:
-            raise ValueError("Recipient target is not a live selection row of this campaign.")
+            raise ValueError("Recipient target is not an editable selection row of this campaign.")
     values_by_content_type: dict[tuple[int, str], object] = {}
     window = Q()
     for model in {model for model, _object_id in by_identity}:

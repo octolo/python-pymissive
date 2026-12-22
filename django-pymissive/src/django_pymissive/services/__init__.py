@@ -27,6 +27,8 @@ from .drafts import (
     link_target,
     materialize_missive,
     resend_draft,
+    sync_campaign_draft_recipients,
+    sync_draft_recipients,
 )
 from .send import (
     SELECTION_TASK,
@@ -82,5 +84,7 @@ __all__ = [
     "send_target",
     "set_target_recipients",
     "start_selection",
+    "sync_campaign_draft_recipients",
+    "sync_draft_recipients",
     "unselect",
 ]

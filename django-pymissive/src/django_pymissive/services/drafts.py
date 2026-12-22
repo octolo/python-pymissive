@@ -338,6 +338,60 @@ def build_draft(
     return missive
 
 
+def sync_draft_recipients(row):
+    """Copy *row*'s stored contacts onto its draft missive.
+
+    Returns the draft, or ``None`` when the row has no missive or no stored
+    recipient role. Sent missives are refused. The write is idempotent: a
+    second call with the same stored values replaces the same recipients.
+    """
+    from pymissive.config import missive_support_for_type
+
+    from ..models.choices import PENDING_STATUSES
+    from ..processors.build_target import _add_recipient, stored_target_contacts
+
+    if row is None or not getattr(row, "pk", None):
+        raise ValueError("Save the campaign target before syncing draft recipients.")
+    missive = row.missive
+    if missive is None:
+        return None
+    if missive.status and missive.status not in PENDING_STATUSES:
+        raise ValueError("Draft recipients can only be synced while the missive is still a draft.")
+    contacts = stored_target_contacts(row)
+    if contacts is None:
+        return missive
+    support = missive_support_for_type(missive.missive_type)
+    with transaction.atomic():
+        missive.to_missiverecipient.all().delete()
+        for recipient_type, name, contact in contacts:
+            _add_recipient(missive, support, name, contact, recipient_type=recipient_type)
+    return missive
+
+
+def sync_campaign_draft_recipients(campaign, *, missive_type=None, campaign_step=None) -> int:
+    """Sync every draft-attached target of *campaign*. Returns how many drafts were written."""
+    from ..models.campaign_target import CampaignTarget
+
+    rows = (
+        CampaignTarget.objects.filter(
+            CampaignTarget.editable_recipients_q(),
+            campaign=campaign,
+            missive__isnull=False,
+        )
+        .select_related("missive", "campaign_step")
+        .prefetch_related("to_campaignrecipienttarget")
+    )
+    if campaign_step is not None:
+        rows = rows.filter(campaign_step=campaign_step)
+    elif missive_type is not None:
+        rows = rows.filter(campaign_step__missive_type=require_missive_type(missive_type))
+    synced = 0
+    for row in rows:
+        if sync_draft_recipients(row) is not None and row.to_campaignrecipienttarget.exists():
+            synced += 1
+    return synced
+
+
 def delete_drafts(campaign, missive_type: str, *, targets=None) -> int:
     """Delete the draft missives of a campaign channel.
 

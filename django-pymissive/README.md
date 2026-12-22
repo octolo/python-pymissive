@@ -471,12 +471,16 @@ no contact value is on file.
 
 On a campaign target, `set_recipients(values)` replaces one role and keeps the
 others. `clear_recipients()` drops that role so the linked object's own
-contacts are used again. `set_target_recipients(campaign, missive_type, values_by_target)`
-does the replacement for many live rows in one transaction. Its mapping keys
+contacts are used again. Both stay allowed while the attached missive is
+still a draft, and refuse a missive that left draft.
+`set_target_recipients(campaign, missive_type, values_by_target)` does the
+replacement for many editable rows in one transaction. Its mapping keys
 are `CampaignTarget` rows, saved business objects or explicit
 `(model, object_id)` pairs; a bare object id is ambiguous across models and is
 refused. Pass `clear_other_roles=True` to drop the roles the call does not
-replace.
+replace. `sync_draft_recipients(row)` then copies the stored roles onto the
+draft. It writes only those stored contacts: the object's other addresses
+are not added.
 
 ### Before and after a send
 

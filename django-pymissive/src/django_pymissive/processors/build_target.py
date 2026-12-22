@@ -263,6 +263,34 @@ def resolved_target_contacts(
     return contacts
 
 
+def stored_target_contacts(row) -> list[tuple[str, str, object]] | None:
+    """Stored contacts of *row*, as ``(recipient_type, name, value)``.
+
+    ``None`` when the row owns no recipient role: the object's own contacts
+    would fill the draft, and a sync must not invent them. An owned empty
+    role yields no contact for that role.
+    """
+    from pymissive.config import missive_support_for_type
+
+    if row is None or not getattr(row, "pk", None):
+        return None
+    stored = list(row.to_campaignrecipienttarget.all())
+    if not stored:
+        return None
+    support = missive_support_for_type(str(row.missive_type or ""))
+    if support not in _RECIPIENT_FIELD:
+        return []
+    grouped = {item.recipient_type: _deduped(item.values) for item in stored}
+    grouped = _usable_grouped_contacts(grouped, support)
+    target = _linked_object(row)
+    fallback = _target_name(target, build_target_fields().get("name", ())) if target is not None else ""
+    contacts = []
+    for recipient_type, value in _ordered_contacts(grouped, default_recipient_type(row.missive_type)):
+        name, contact = _split_contact(value, support, fallback)
+        contacts.append((recipient_type, name, contact))
+    return contacts
+
+
 def contacts_of_target(row) -> list:
     """Contacts *row* will use, in send order.
 

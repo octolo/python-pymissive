@@ -29,7 +29,7 @@ from ..fields import JSONField
 from ..managers.campaign_target import CampaignTargetManager
 from ..managers.related_object import object_id_value
 from ..utils import validate_import_paths
-from .choices import PENDING_STATUSES, MissiveRecipientType, MissiveStatus
+from .choices import PENDING_STATUSES, MissiveRecipientType, MissiveStatus, pending_missive_q
 
 
 def _target_slot(row):
@@ -247,6 +247,17 @@ class CampaignTarget(models.Model):
         """Rows that still drive the checkbox: no missive attached yet, not abandoned."""
         return models.Q(missive__isnull=True, abandoned_at__isnull=True)
 
+    @classmethod
+    def editable_recipients_q(cls):
+        """Rows whose stored contacts may still be changed.
+
+        Live checkboxes, and rows whose missive is still a draft. A missive
+        that left draft keeps the contacts it was sent with.
+        """
+        return models.Q(abandoned_at__isnull=True) & (
+            models.Q(missive__isnull=True) | pending_missive_q("missive")
+        )
+
     def abandon(self, reason: str = "") -> bool:
         """Give this row up and keep it as a trace. False when it was no longer active."""
         now = timezone.now()
@@ -289,6 +300,15 @@ class CampaignTarget(models.Model):
     def is_active(self) -> bool:
         """True while this row is the live checkbox (no missive yet, not abandoned)."""
         return not self.missive_id and not self.abandoned_at
+
+    def recipients_editable(self) -> bool:
+        """True while stored contacts may still be replaced or cleared."""
+        if self.abandoned_at:
+            return False
+        if not self.missive_id:
+            return True
+        missive = self.missive
+        return not missive.status or missive.status in PENDING_STATUSES
 
     def get_browser_preview_path(self) -> str:
         """Preview URL, the same one a missive exposes once this row has one.
@@ -366,8 +386,8 @@ class CampaignTarget(models.Model):
         stored = stored_recipient_values(values, self.missive_type)
         with transaction.atomic():
             locked = type(self)._base_manager.select_for_update().get(pk=self.pk)
-            if not locked.is_active():
-                raise ValueError("Recipients can only be replaced on a live selection row.")
+            if not locked.recipients_editable():
+                raise ValueError("Recipients can only be replaced while the missive is still a draft.")
             list(locked.to_campaignrecipienttarget.select_for_update())
             if clear_other_roles:
                 locked.to_campaignrecipienttarget.exclude(recipient_type=recipient_type).delete()
@@ -388,8 +408,8 @@ class CampaignTarget(models.Model):
             raise ValueError("Save the campaign target before clearing recipients.")
         with transaction.atomic():
             locked = type(self)._base_manager.select_for_update().get(pk=self.pk)
-            if not locked.is_active():
-                raise ValueError("Recipients can only be cleared on a live selection row.")
+            if not locked.recipients_editable():
+                raise ValueError("Recipients can only be cleared while the missive is still a draft.")
             rows = locked.to_campaignrecipienttarget.select_for_update()
             if not all_roles:
                 if recipient_type is None:
@@ -414,6 +434,18 @@ class CampaignTarget(models.Model):
             values,
             recipient_type=default_recipient_type(self.missive_type),
         )
+
+    def sync_draft_recipients(self):
+        """Copy stored recipient roles onto the attached draft missive.
+
+        Only ``CampaignRecipientTarget`` values are written: contacts of the
+        linked object are not added. A target with no stored role is left
+        unchanged. Returns the draft, or ``None`` when there is nothing to
+        sync. Raises ``ValueError`` when the missive has left draft.
+        """
+        from ..services.drafts import sync_draft_recipients
+
+        return sync_draft_recipients(self)
 
     def _recipient_row(self, recipient_type):
         row, _created = CampaignRecipientTarget.objects.get_or_create(

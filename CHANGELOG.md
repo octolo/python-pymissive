@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.13.0 — 2026-12-22
+
+### Compatibility
+
+- `django-pymissive` now requires `pymissive>=1.13.0,<2`.
+- No migration is required.
+- `pymissive` 1.13.0 has no behavior change.
+
+### Changes
+
+- A campaign target whose missive is still a draft can have its stored
+  recipients replaced. `sync_draft_recipients(row)` copies those stored
+  contacts onto the draft, without adding the object's other contacts.
+  `sync_campaign_draft_recipients(campaign)` does the same for one campaign.
+  Sent missives stay unchanged.
+
 ## 1.12.0 — 2026-12-22
 
 ### Compatibility
