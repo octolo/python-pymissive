@@ -51,7 +51,7 @@ jobs:
       matrix:
         package_name: ["pymissive", "django-pymissive"]
         python_version: ["3.11", "3.12", "3.13"]
-        django_version: ["", "5.0.*", "5.1.*", "5.2.*"]
+        django_version: ["", "5.0.*", "5.1.*", "5.2.*", "6.0.*", "6.1.*"]
         exclude:
           - package_name: pymissive
             django_version: "5.0.*"
@@ -59,11 +59,22 @@ jobs:
             django_version: "5.1.*"
           - package_name: pymissive
             django_version: "5.2.*"
+          - package_name: pymissive
+            django_version: "6.0.*"
+          - package_name: pymissive
+            django_version: "6.1.*"
           - package_name: django-pymissive
             django_version: ""
           - package_name: django-pymissive
             python_version: "3.13"
             django_version: "5.0.*"
+          # Django 6 requires Python 3.12+.
+          - package_name: django-pymissive
+            python_version: "3.11"
+            django_version: "6.0.*"
+          - package_name: django-pymissive
+            python_version: "3.11"
+            django_version: "6.1.*"
         include:
           - package_name: pymissive
             working_directory: python-pymissive
